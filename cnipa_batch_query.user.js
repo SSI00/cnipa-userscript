@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CNIPA 专利信息批量查询
 // @namespace    http://tampermonkey.net/
-// @version      1.17.2
+// @version      1.18
 // @description  国知局专利信息批量查询：专利名称/专利类型/申请人/代理机构/缴费信息/法律状态/案件状态，支持 Excel 上传导出、失败重查
 // @author       CNIPA_Fee_Collector
 // @license      MIT
@@ -224,7 +224,8 @@
         checked: new Set(FIELD_ORDER_DEFAULT),      // 勾选的字段
         rows: [],   // [{original, cleaned, results:{fieldKey:value}, status:'pending'|'ok'|'fail'|'skip', note}]
         running: false,
-        paused: false
+        paused: false,
+        acquiringAuth: false
     };
 
     const APIS = {
@@ -258,6 +259,7 @@
 
     // ---------- 更新日志（新版本追加到最前面） ----------
     const CHANGELOG = [
+        { version: '1.18', date: '2026-12-07', items: ['修复 Excel 粘贴格式和输入框右键操作', '开始查询时自动通过官网查询获取登录态'] },
         { version: '1.17.2', date: '2026-12-07', items: ['应缴费信息保留其他费用、所有逾期未缴年费及最近一期未到期年费'] },
         { version: '1.17.1', date: '2026-12-07', items: ['应缴费信息保留其他费用及最早一条未缴清年费，包括逾期欠费'] },
         { version: '1.17', date: '2026-12-07', items: ['新增专利名称和专利类型查询；应缴费信息改为导出全部记录，按字段在单元格内换行'] },
@@ -289,14 +291,14 @@
         panel.id = 'cnipa-panel';
         panel.innerHTML = `
             <div id="cnipa-header">
-                <b>CNIPA 专利信息批量查询 v1.17.2</b>
+                <b>CNIPA 专利信息批量查询 v1.18</b>
                 <span id="cnipa-header-btns">
                     <span id="cnipa-changelog-btn" title="更新日志">ⓘ</span>
                     <span id="cnipa-collapse">—</span>
                 </span>
             </div>
             <div id="cnipa-body">
-                <div id="cnipa-auth-status" class="auth-wait">⏳ 等待获取登录态... 请先在页面上<b>手动搜索一次</b></div>
+                <div id="cnipa-auth-status" class="auth-wait">⏳ 等待获取登录态，开始查询时将自动获取</div>
 
                 <div class="section-title">查询模式：</div>
                 <div class="query-mode-tabs">
@@ -313,7 +315,7 @@
                     <button id="tab-upload" class="tab">上传 Excel</button>
                 </div>
                 <div id="pane-paste">
-                    <div id="cnipa-input" contenteditable="true" placeholder="每行一个申请号，支持 CN202610662164.3 / 202610662164.3 / 2026106621643"></div>
+                    <textarea id="cnipa-input" aria-label="查询内容" placeholder="每行一个申请号，支持 CN202610662164.3 / 202610662164.3 / 2026106621643"></textarea>
                 </div>
                 <div id="pane-upload" style="display:none;">
                     <div class="upload-row">
@@ -356,6 +358,9 @@
         bindTabs();
         bindDrag();
         bindActions();
+        window.addEventListener('contextmenu', e => {
+            if (e.target.id === 'cnipa-input') e.stopPropagation();
+        }, true);
         updateModeUI();
         watchAuth();
     }
@@ -421,7 +426,7 @@
         #cnipa-input { width:100%; box-sizing:border-box; min-height:80px; max-height:130px; overflow-y:auto;
             border:1px solid #ccc; border-radius:4px; padding:6px; background:#fff;
             font-family:Consolas,monospace; font-size:13px; outline:none; }
-        #cnipa-input:empty:before { content:attr(placeholder); color:#aaa; }
+        #cnipa-input { resize:vertical; }
         .upload-row { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
         .hint { color:#888; font-size:12px; }
         #cnipa-file { display:none; }
@@ -639,6 +644,30 @@
         document.addEventListener('mouseup', () => resizing = false);
     }
 
+    async function acquireAuth(subject, mode) {
+        const labelText = mode === 'applicant' ? '申请人' : '申请号/专利号';
+        const label = Array.from(document.querySelectorAll('.q-item__label')).find(el =>
+            !el.closest('#cnipa-panel') && el.getClientRects().length &&
+            el.textContent.trim().replace(/[：:]$/, '') === labelText
+        );
+        const input = label && label.parentElement.querySelector('input.q-field__native');
+        const button = Array.from(document.querySelectorAll('button')).find(el =>
+            !el.closest('#cnipa-panel') && el.getClientRects().length && el.textContent.trim() === '查询'
+        );
+        if (!input || !button) throw new Error('未找到官网查询框或查询按钮，请切换到案件查询页面后重试。');
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(input, subject);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+        await sleep(0);
+        button.click();
+        for (let i = 0; i < 120; i++) {
+            if (window.__cnipaAuth.token) return;
+            await sleep(100);
+        }
+        throw new Error('官网查询后未能获取登录态，请检查是否已登录、是否需要验证或官网查询是否正常，然后重试。');
+    }
+
     // ---------- 登录态监听 ----------
     function watchAuth() {
         const el = document.getElementById('cnipa-auth-status');
@@ -646,8 +675,11 @@
             if (window.__cnipaAuth.token) {
                 el.innerHTML = '✅ 登录态已获取，可以开始查询';
                 el.className = 'auth-ok';
+            } else if (state.acquiringAuth) {
+                el.textContent = '⏳ 正在通过官网查询获取登录态…';
+                el.className = 'auth-wait';
             } else {
-                el.innerHTML = '⏳ 等待获取登录态... 请先在页面上<b>手动搜索一次</b>';
+                el.textContent = '⏳ 等待获取登录态，开始查询时将自动获取';
                 el.className = 'auth-wait';
             }
         }, 500);
@@ -915,15 +947,16 @@
     function updateButtons() {
         const hasRows = state.rows.length > 0;
         const hasFailed = state.rows.some(r => r.status === 'fail' && r.cleaned);
-        document.getElementById('mode-appno').disabled = state.running;
-        document.getElementById('mode-applicant').disabled = state.running;
+        document.getElementById('mode-appno').disabled = state.running || state.acquiringAuth;
+        document.getElementById('mode-applicant').disabled = state.running || state.acquiringAuth;
         // 导出：查询中且未暂停（正在跑，数据在变）时禁用；暂停或未在查询且有数据时可用
         document.getElementById('cnipa-export').disabled = !hasRows || (state.running && !state.paused);
-        document.getElementById('cnipa-retry-failed').disabled = !hasFailed || state.running;
+        document.getElementById('cnipa-retry-failed').disabled = !hasFailed || state.running || state.acquiringAuth;
         // 开始查询：运行中且未暂停时禁用；暂停时可用（点它会停止旧任务跑新批次）
-        document.getElementById('cnipa-start').disabled = state.running && !state.paused;
+        document.getElementById('cnipa-start').disabled = state.acquiringAuth || (state.running && !state.paused);
+        document.getElementById('cnipa-reset').disabled = state.acquiringAuth;
+        document.getElementById('cnipa-restart').disabled = state.acquiringAuth || !hasRows || (state.running && !state.paused);
         // 重新开始：有数据且（未在跑 或 已暂停）时可用
-        document.getElementById('cnipa-restart').disabled = !hasRows || (state.running && !state.paused);
         // 暂停按钮：查询中可用，否则置灰；非查询中恢复"暂停"文字
         const pauseBtn = document.getElementById('cnipa-pause');
         pauseBtn.disabled = !state.running;
@@ -1128,6 +1161,7 @@
 
     // ---------- 开始查询 ----------
     async function startQuery() {
+        if (state.acquiringAuth) return;
         // 运行中且未暂停：不允许；暂停中：停止旧任务，用当前输入源重新开始
         if (state.running && !state.paused) return;
         if (state.running && state.paused) {
@@ -1139,10 +1173,6 @@
         }
         const fields = getSelectedFields();
         if (!fields.length) { alert('请至少勾选一个查询字段'); return; }
-        if (!window.__cnipaAuth.token) {
-            alert('还没有获取到登录态！\n\n请先在国知局页面的搜索框里随便搜一个申请号，等面板顶部变成"✅ 登录态已获取"后再点开始。');
-            return;
-        }
 
         // 收集当前模式的输入
         let rawList = [];
@@ -1152,11 +1182,27 @@
             if (!uploadInfo.dataset.appnos) { alert('请先上传 Excel 文件'); return; }
             rawList = JSON.parse(uploadInfo.dataset.appnos);
         } else {
-            const input = document.getElementById('cnipa-input').innerText.trim();
+            const input = document.getElementById('cnipa-input').value.trim();
             if (!input) { alert(`请先粘贴${getModeSubjectLabel()}`); return; }
             rawList = input.split('\n').map(s => s.trim()).filter(Boolean);
         }
         if (!rawList.length) { alert(`没有有效的${getModeSubjectLabel()}`); return; }
+
+        if (!window.__cnipaAuth.token) {
+            const subject = state.queryMode === 'applicant' ? rawList[0] : rawList.map(normalizeAppNo).find(Boolean);
+            if (!subject) { alert('没有有效的申请号，无法自动获取登录态'); return; }
+            state.acquiringAuth = true;
+            updateButtons();
+            try {
+                await acquireAuth(subject, state.queryMode);
+            } catch (error) {
+                alert(error.message);
+                return;
+            } finally {
+                state.acquiringAuth = false;
+                updateButtons();
+            }
+        }
 
         if (state.queryMode === 'applicant') {
             await runApplicantQuery(rawList, fields);
@@ -1225,7 +1271,7 @@
         // 清空数据
         state.rows = [];
         // 清空输入
-        document.getElementById('cnipa-input').innerText = '';
+        document.getElementById('cnipa-input').value = '';
         const fileInput = document.getElementById('cnipa-file');
         fileInput.value = '';
         const fileInfo = document.getElementById('cnipa-file-info');
