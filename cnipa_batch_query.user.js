@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CNIPA 专利信息批量查询
 // @namespace    http://tampermonkey.net/
-// @version      1.18
+// @version      1.18.1
 // @description  国知局专利信息批量查询：专利名称/专利类型/申请人/代理机构/缴费信息/法律状态/案件状态，支持 Excel 上传导出、失败重查
 // @author       CNIPA_Fee_Collector
 // @license      MIT
@@ -259,6 +259,7 @@
 
     // ---------- 更新日志（新版本追加到最前面） ----------
     const CHANGELOG = [
+        { version: '1.18.1', date: '2026-12-07', items: ['修复自动获取登录态时未识别官网查询按钮的问题'] },
         { version: '1.18', date: '2026-12-07', items: ['修复 Excel 粘贴格式和输入框右键操作', '开始查询时自动通过官网查询获取登录态'] },
         { version: '1.17.2', date: '2026-12-07', items: ['应缴费信息保留其他费用、所有逾期未缴年费及最近一期未到期年费'] },
         { version: '1.17.1', date: '2026-12-07', items: ['应缴费信息保留其他费用及最早一条未缴清年费，包括逾期欠费'] },
@@ -291,7 +292,7 @@
         panel.id = 'cnipa-panel';
         panel.innerHTML = `
             <div id="cnipa-header">
-                <b>CNIPA 专利信息批量查询 v1.18</b>
+                <b>CNIPA 专利信息批量查询 v1.18.1</b>
                 <span id="cnipa-header-btns">
                     <span id="cnipa-changelog-btn" title="更新日志">ⓘ</span>
                     <span id="cnipa-collapse">—</span>
@@ -652,7 +653,8 @@
         );
         const input = label && label.parentElement.querySelector('input.q-field__native');
         const button = Array.from(document.querySelectorAll('button')).find(el =>
-            !el.closest('#cnipa-panel') && el.getClientRects().length && el.textContent.trim() === '查询'
+            !el.closest('#cnipa-panel') && el.getClientRects().length &&
+            Array.from(el.querySelectorAll('.q-btn__content .block')).some(span => span.textContent.trim() === '查询')
         );
         if (!input || !button) throw new Error('未找到官网查询框或查询按钮，请切换到案件查询页面后重试。');
         const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
