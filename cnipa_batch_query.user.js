@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         CNIPA 专利信息批量查询
 // @namespace    http://tampermonkey.net/
-// @version      1.16.3
-// @description  国知局专利信息批量查询：申请人/代理机构/最近缴费人/最近缴费种类/最近缴费金额/最近缴费日期/法律状态/案件状态/应缴费信息/应缴滞纳金信息，支持 Excel 上传导出、失败重查
+// @version      1.17
+// @description  国知局专利信息批量查询：专利名称/专利类型/申请人/代理机构/缴费信息/法律状态/案件状态，支持 Excel 上传导出、失败重查
 // @author       CNIPA_Fee_Collector
 // @license      MIT
 // @homepageURL  https://github.com/SSI00/cnipa-userscript
@@ -70,6 +70,23 @@
     // ---------- 字段配置（key → 显示名、所属 API、提取函数） ----------
     // 每个字段返回字符串；未查到返回 ''
     const FIELDS = {
+        patentName: {
+            label: '专利名称',
+            api: 'sqxx',
+            extract(data) {
+                const section = data.data && data.data.zhuluxmxx;
+                const value = section && section.isShow && section.zhuluxmxx && section.zhuluxmxx.zhuanlimc;
+                return value && value !== '--' ? String(value).trim() : '';
+            }
+        },
+        patentType: {
+            label: '专利类型',
+            api: 'search',
+            extract(record) {
+                const value = record.zhuanlilx == null ? '' : String(record.zhuanlilx).trim();
+                return { '1': '发明专利', '2': '实用新型', '3': '外观设计' }[value] || value;
+            }
+        },
         applicant: {
             label: '申请人',
             api: 'sqxx',
@@ -132,10 +149,11 @@
             extract(data) {
                 const section = data.data && data.data.yingjiaofei;
                 const list = section && section.svYingjfList;
-                const first = list && list.length ? list[0] : null;
                 return this.columns.reduce((result, column) => {
-                    const value = first && first[column.source];
-                    result[column.key] = value == null ? '' : String(value).trim();
+                    result[column.key] = list && list.length ? list.map(item => {
+                        const value = item[column.source];
+                        return value == null ? '' : String(value).trim();
+                    }).join('\n') : '';
                     return result;
                 }, {});
             }
@@ -181,7 +199,7 @@
             }
         }
     };
-    const FIELD_ORDER_DEFAULT = ['applicant', 'agency', 'payer', 'feeType', 'feeAmount', 'feeDate', 'legalStatus', 'caseStatus', 'dueFee', 'lateFee'];
+    const FIELD_ORDER_DEFAULT = ['patentName', 'patentType', 'applicant', 'agency', 'payer', 'feeType', 'feeAmount', 'feeDate', 'legalStatus', 'caseStatus', 'dueFee', 'lateFee'];
 
     // ---------- 全局状态 ----------
     const state = {
@@ -224,6 +242,7 @@
 
     // ---------- 更新日志（新版本追加到最前面） ----------
     const CHANGELOG = [
+        { version: '1.17', date: '2026-12-07', items: ['新增专利名称和专利类型查询；应缴费信息改为导出全部记录，按字段在单元格内换行'] },
         { version: '1.16.3', date: '2026-12-07', items: ['修复应缴滞纳金信息读取顺序，改为读取列表最后一条'] },
         { version: '1.16.2', date: '2026-08-31', items: ['将接口随机等待调整为 1.8～2.5 秒，继续取消分批冷却，并在首轮完成后自动重试失败项一次'] },
         { version: '1.16.1', date: '2026-08-31', items: ['取消临时风控时的新标签页跳转；接口改为 1.2～3 秒随机间隔，不再分批冷却；首轮全部完成后自动重试失败项一次'] },
@@ -252,7 +271,7 @@
         panel.id = 'cnipa-panel';
         panel.innerHTML = `
             <div id="cnipa-header">
-                <b>CNIPA 专利信息批量查询 v1.16.3</b>
+                <b>CNIPA 专利信息批量查询 v1.17</b>
                 <span id="cnipa-header-btns">
                     <span id="cnipa-changelog-btn" title="更新日志">ⓘ</span>
                     <span id="cnipa-collapse">—</span>
@@ -742,12 +761,18 @@
         // 需要调哪些 API
         const needSqxx = fields.some(f => FIELDS[f].api === 'sqxx');
         const needFyxx = fields.some(f => FIELDS[f].api === 'fyxx');
-        let sqxxData = null, fyxxData = null;
+        const needSearch = fields.some(f => FIELDS[f].api === 'search');
+        let sqxxData = null, fyxxData = null, searchRecord = row.searchRecord || null;
+        if (needSearch && !searchRecord) {
+            const response = await callApi('search', { page: 1, size: 10, zhuanlilx: '', zhuanlisqh: row.cleaned, sortDataName: '', sortType: '' });
+            const records = response.data && response.data.records;
+            searchRecord = records && records.find(record => normalizeAppNo(record.zhuanlisqh) === row.cleaned);
+        }
         if (needSqxx) sqxxData = await callApi('sqxx', row.cleaned);
         if (needFyxx) fyxxData = await callApi('fyxx', row.cleaned);
         fields.forEach(f => {
             const field = FIELDS[f];
-            const src = field.api === 'sqxx' ? sqxxData : fyxxData;
+            const src = field.api === 'sqxx' ? sqxxData : field.api === 'fyxx' ? fyxxData : searchRecord;
             try {
                 const extracted = src ? field.extract(src) : '';
                 if (field.columns) {
@@ -777,7 +802,7 @@
         state.rows.forEach(r => {
             const cls = r.status === 'fail' ? 'fail' : (r.status === 'skip' ? 'skip' : '');
             const cells = [...getIdentifierValues(r), ...columns.map(column => r.results[column.key] || ''), r.note || ''];
-            html += `<tr class="${cls}">` + cells.map(c => `<td>${escapeHtml(c)}</td>`).join('') + '</tr>';
+            html += `<tr class="${cls}">` + cells.map(c => `<td>${escapeHtml(c).replace(/\n/g, '<br>')}</td>`).join('') + '</tr>';
         });
         html += '</tbody>';
         table.innerHTML = html;
@@ -1058,6 +1083,7 @@
                     sourceApplicant: searchRow.sourceApplicant,
                     applicationNo,
                     cleaned,
+                    searchRecord: record,
                     results: {},
                     status: cleaned ? 'pending' : 'skip',
                     note: cleaned ? '' : '搜索结果中的申请号格式无法识别'
