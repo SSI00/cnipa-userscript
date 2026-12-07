@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CNIPA 专利信息批量查询
 // @namespace    http://tampermonkey.net/
-// @version      1.17
+// @version      1.17.1
 // @description  国知局专利信息批量查询：专利名称/专利类型/申请人/代理机构/缴费信息/法律状态/案件状态，支持 Excel 上传导出、失败重查
 // @author       CNIPA_Fee_Collector
 // @license      MIT
@@ -148,7 +148,15 @@
             ],
             extract(data) {
                 const section = data.data && data.data.yingjiaofei;
-                const list = section && section.svYingjfList;
+                const all = section && section.svYingjfList;
+                const isAnnualFee = item => /年费/.test(item.yingjiaoffyzlmc || '') && !/滞纳金/.test(item.yingjiaoffyzlmc || '');
+                const annualFees = (all || []).filter(item => isAnnualFee(item) && /未缴|费不足|欠费/.test(item.yingjiaoffyzt || ''));
+                const firstAnnualFee = annualFees.reduce((first, item) => {
+                    const date = String(item.jiaofeijzr || '').trim();
+                    const firstDate = first && String(first.jiaofeijzr || '').trim();
+                    return !first || (date && (!firstDate || date < firstDate)) ? item : first;
+                }, null);
+                const list = (all || []).filter(item => !isAnnualFee(item) || item === firstAnnualFee);
                 return this.columns.reduce((result, column) => {
                     result[column.key] = list && list.length ? list.map(item => {
                         const value = item[column.source];
@@ -242,6 +250,7 @@
 
     // ---------- 更新日志（新版本追加到最前面） ----------
     const CHANGELOG = [
+        { version: '1.17.1', date: '2026-12-07', items: ['应缴费信息保留其他费用及最早一条未缴清年费，包括逾期欠费'] },
         { version: '1.17', date: '2026-12-07', items: ['新增专利名称和专利类型查询；应缴费信息改为导出全部记录，按字段在单元格内换行'] },
         { version: '1.16.3', date: '2026-12-07', items: ['修复应缴滞纳金信息读取顺序，改为读取列表最后一条'] },
         { version: '1.16.2', date: '2026-08-31', items: ['将接口随机等待调整为 1.8～2.5 秒，继续取消分批冷却，并在首轮完成后自动重试失败项一次'] },
@@ -271,7 +280,7 @@
         panel.id = 'cnipa-panel';
         panel.innerHTML = `
             <div id="cnipa-header">
-                <b>CNIPA 专利信息批量查询 v1.17</b>
+                <b>CNIPA 专利信息批量查询 v1.17.1</b>
                 <span id="cnipa-header-btns">
                     <span id="cnipa-changelog-btn" title="更新日志">ⓘ</span>
                     <span id="cnipa-collapse">—</span>
